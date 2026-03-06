@@ -14,12 +14,36 @@ class allocator_sorted_list final:
 {
 
 private:
+    struct BlockHeader {
+        size_t size;
+        BlockHeader* next;
+    };
     
     void *_trusted_memory;
 
-    static constexpr const size_t allocator_metadata_size = sizeof(std::pmr::memory_resource *) + sizeof(fit_mode) + sizeof(size_t) + sizeof(std::mutex) + sizeof(void*);
+    static constexpr const size_t allocator_metadata_size = sizeof(std::pmr::memory_resource *) + sizeof(fit_mode) + sizeof(size_t) + sizeof(std::mutex) + sizeof(void*) + sizeof(BlockHeader*);
 
     static constexpr const size_t block_metadata_size = sizeof(void*) + sizeof(size_t);
+
+
+    // добавлено
+    std::pmr::memory_resource*& get_parent_allocator() const;
+    allocator_with_fit_mode::fit_mode& get_fit_mode() const;
+    size_t& get_pool_size() const;
+    std::mutex& get_mutex() const;
+    void*& get_pool_start() const;
+    
+    
+
+    BlockHeader*& get_free_list_head() const;
+    BlockHeader* find_first_fit(size_t size) const;
+    BlockHeader* find_best_fit(size_t size) const;
+    BlockHeader* find_worst_fit(size_t size) const;
+    void split_block(BlockHeader* block, size_t first_size);
+    void remove_from_free_list(BlockHeader* block);
+    void insert_into_free_list(BlockHeader* block);
+    void coalesce(BlockHeader* block);
+
 
 public:
 
@@ -41,6 +65,8 @@ public:
         allocator_sorted_list &&other) noexcept;
 
     ~allocator_sorted_list() override;
+
+    void swap(allocator_sorted_list &other) noexcept;
 
 private:
     
