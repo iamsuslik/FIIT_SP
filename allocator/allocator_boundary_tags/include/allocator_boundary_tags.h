@@ -6,6 +6,7 @@
 #include <pp_allocator.h>
 #include <iterator>
 #include <mutex>
+#include <memory_resource>
 
 class allocator_boundary_tags final :
     public smart_mem_resource,
@@ -15,22 +16,45 @@ class allocator_boundary_tags final :
 
 private:
 
-    static constexpr const size_t allocator_metadata_size = sizeof(memory_resource*) + sizeof(allocator_with_fit_mode::fit_mode) +
-                                                            sizeof(size_t) + sizeof(std::mutex) + sizeof(void*);
+    struct GlobalMetadata {
+        void* logger_ptr;
+        std::pmr::memory_resource* parent_allocator;
+        allocator_with_fit_mode::fit_mode mode;
+        size_t pool_size;
+        std::mutex mtx;
+        void* first_occupied_block;
+    };
+    struct BlockHeader {
+        size_t size;
+        void* prev_occupied;
+        void* next_occupied;
+        void* parent_ptr;
+    };
 
-    static constexpr const size_t occupied_block_metadata_size = sizeof(size_t) + sizeof(void*) + sizeof(void*) + sizeof(void*);
+    GlobalMetadata* get_meta() const;
+    std::mutex& get_mutex() const;
+    std::pmr::memory_resource*& get_parent_allocator() const;
+    size_t& get_pool_size() const;
+
+    static constexpr const size_t allocator_metadata_size = sizeof(GlobalMetadata);
+                                                            //sizeof(std::pmr::memory_resource*) + sizeof(allocator_with_fit_mode::fit_mode) +
+                                                            //sizeof(size_t) + sizeof(std::mutex) + sizeof(void*);
+
+    static constexpr const size_t occupied_block_metadata_size = sizeof(BlockHeader); //sizeof(size_t) + sizeof(void*) + sizeof(void*) + sizeof(void*);
 
     static constexpr const size_t free_block_metadata_size = 0;
 
     void *_trusted_memory;
 
+    
+
 public:
     
     ~allocator_boundary_tags() override;
     
-    allocator_boundary_tags(allocator_boundary_tags const &other);
+    allocator_boundary_tags(allocator_boundary_tags const &other) = delete;
     
-    allocator_boundary_tags &operator=(allocator_boundary_tags const &other);
+    allocator_boundary_tags &operator=(allocator_boundary_tags const &other) = delete;
     
     allocator_boundary_tags(
         allocator_boundary_tags &&other) noexcept;

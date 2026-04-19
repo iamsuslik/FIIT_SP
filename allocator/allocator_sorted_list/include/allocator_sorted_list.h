@@ -26,7 +26,6 @@ private:
     static constexpr const size_t block_metadata_size = sizeof(void*) + sizeof(size_t);
 
 
-    // добавлено
     std::pmr::memory_resource*& get_parent_allocator() const;
     allocator_with_fit_mode::fit_mode& get_fit_mode() const;
     size_t& get_pool_size() const;

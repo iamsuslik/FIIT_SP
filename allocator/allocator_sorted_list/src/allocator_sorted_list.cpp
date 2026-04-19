@@ -4,6 +4,7 @@
 #include <new>
 #include <stdexcept>
 #include <cstring> 
+#include <assert.h>
 
 void allocator_sorted_list::swap(allocator_sorted_list &other) noexcept {
     std::swap(_trusted_memory, other._trusted_memory);
@@ -17,7 +18,6 @@ void allocator_sorted_list::coalesce(BlockHeader* /* block */)
         char* current_end = reinterpret_cast<char*>(current) + current->size;
 
         if (current_end == reinterpret_cast<char*>(current->next)) {
-            // Объединяем блоки
             current->size += current->next->size;
             current->next = current->next->next;
         } else {
@@ -325,11 +325,9 @@ allocator_sorted_list::allocator_sorted_list(
 
 allocator_sorted_list::allocator_sorted_list(const allocator_sorted_list &other)
 {
-    // Получаем параметры из оригинала
     std::pmr::memory_resource* parent = other.get_parent_allocator();
     size_t pool_size = other.get_pool_size();
-    
-    // Выделяем память
+
     size_t total_size = allocator_metadata_size + pool_size;
     _trusted_memory = parent->allocate(total_size);
     
@@ -338,21 +336,19 @@ allocator_sorted_list::allocator_sorted_list(const allocator_sorted_list &other)
     }
     
     try {
-        // Копируем данные
         std::memcpy(_trusted_memory, other._trusted_memory, total_size);
-        
-        // Вычисляем смещение
+
         ptrdiff_t offset = static_cast<char*>(_trusted_memory) - static_cast<char*>(other._trusted_memory);
 
         std::mutex& mtx = get_mutex(); 
         mtx.~mutex();
         new (&mtx) std::mutex();
 
-        // 1. pool_start
+        // pool_start
         void*& pool_start = get_pool_start();
         pool_start = static_cast<char*>(pool_start) + offset;
 
-        // 2. free_head (голова списка)
+        // free_head  
         BlockHeader*& free_head = get_free_list_head();
         if (free_head != nullptr) {
             free_head = reinterpret_cast<BlockHeader*>(
@@ -360,7 +356,7 @@ allocator_sorted_list::allocator_sorted_list(const allocator_sorted_list &other)
             );
         }
 
-        // 3. next в списке свободных
+        // next в списке свободных
         BlockHeader* current = free_head;
         while (current != nullptr) {
             if (current->next != nullptr) {
@@ -393,24 +389,7 @@ allocator_sorted_list &allocator_sorted_list::operator=(const allocator_sorted_l
 
 bool allocator_sorted_list::do_is_equal(const std::pmr::memory_resource &other) const noexcept
 {
-    auto* other_cast = dynamic_cast<const allocator_sorted_list*>(&other);
-    if (other_cast == nullptr) {
-        return false;
-    }
-
-    if (this->get_parent_allocator() != other_cast->get_parent_allocator()) {
-        return false;
-    }
-
-    if (this->get_pool_size() != other_cast->get_pool_size()) {
-        return false;
-    }
-
-    if (this->get_fit_mode() != other_cast->get_fit_mode()) {
-        return false;
-    }
-
-    return true;
+    return this == &other;
 }
 
 void allocator_sorted_list::do_deallocate_sm(
@@ -422,9 +401,20 @@ void allocator_sorted_list::do_deallocate_sm(
 
     std::lock_guard<std::mutex> lock(get_mutex());
 
+    // проверка на принадлежность освобождаемого блока к текукщему объекту аллокатора
+    char* pool_start_ptr = static_cast<char*>(get_pool_start());
+    size_t pool_size = get_pool_size();
+    char* pool_end_ptr = pool_start_ptr + pool_size;
+    char* target_ptr = static_cast<char*>(at);
+
     BlockHeader* block = reinterpret_cast<BlockHeader*>(
         static_cast<char*>(at) - sizeof(BlockHeader)
     );
+
+    if (target_ptr < pool_start_ptr || target_ptr >= pool_end_ptr)
+    {
+        throw std::logic_error("Attempt to deallocate memory that does not belong to this allocator instance!");
+    }
 
     insert_into_free_list(block);
 
@@ -447,114 +437,20 @@ std::vector<allocator_test_utils::block_info> allocator_sorted_list::get_blocks_
 {
     std::vector<allocator_test_utils::block_info> result;
 
-    if (_trusted_memory == nullptr) {
-        return result;  // пустой вектор
-    }
-
-    void* pool_start = get_pool_start();
-    if (pool_start == nullptr) {
-        return result;
-    }
-    
-    char* current = static_cast<char*>(pool_start);
-    char* pool_end = current + get_pool_size();
-
-    BlockHeader* free_list = get_free_list_head();
-
-    while (current < pool_end) {
-        BlockHeader* block = reinterpret_cast<BlockHeader*>(current);
-
-        if (block->size == 0 || block->size > get_pool_size()) {
-            break;
-        }
-
-        allocator_test_utils::block_info info;
-
-        info.block_size = block->size - sizeof(BlockHeader);
-
-        info.is_block_occupied = true;  // по умолчанию занят
-        BlockHeader* free_current = free_list;
-        while (free_current != nullptr) {
-            if (free_current == block) {
-                info.is_block_occupied = false;  // нашли в списке - свободен
-                break;
-            }
-            free_current = free_current->next;
-        }
-
-        result.push_back(info);
-
-        current += block->size;
-    }
-    
-    return result;
+    return get_blocks_info_inner();
 }
 
 // Возвращает vector<block_info> - список информации о блоках
-// const - метод не изменяет объект
 // Для внутреннего использования
 std::vector<allocator_test_utils::block_info> allocator_sorted_list::get_blocks_info_inner() const
 {
-    if (_trusted_memory == nullptr) {
-        throw std::runtime_error("Allocator not initialized");
+    std::vector<allocator_test_utils::block_info> res;
+
+    for (auto it = begin(); it != end(); ++it)
+    {
+        res.push_back({ it.size(), it.occupied() });
     }
-
-    void* pool_start = get_pool_start();
-    if (pool_start == nullptr) {
-        throw std::runtime_error("Pool not initialized");
-    }
-
-    size_t pool_size = get_pool_size();
-    if (pool_size == 0) {
-        throw std::runtime_error("Pool size is zero");
-    }
-
-    std::vector<allocator_test_utils::block_info> result;
-    char* current = static_cast<char*>(pool_start);
-    char* pool_end = current + pool_size;
-
-    BlockHeader* free_list = get_free_list_head();
-
-    while (current < pool_end) {
-        BlockHeader* block = reinterpret_cast<BlockHeader*>(current);
-        
-        // Проверка целостности блока
-        if (block->size == 0) {
-            throw std::runtime_error("Zero size block detected");
-        }
-        
-        if (block->size > pool_size) {
-            throw std::runtime_error("Block size exceeds pool size");
-        }
-        
-        if (current + block->size > pool_end) {
-            throw std::runtime_error("Block extends beyond pool end");
-        }
-        
-        // Создаем информацию о блоке
-        allocator_test_utils::block_info info;
-        info.block_size = block->size - sizeof(BlockHeader);
-        
-        // Определяем статус (свободен если в free_list)
-        info.is_block_occupied = true;
-        BlockHeader* free_current = free_list;
-        while (free_current != nullptr) {
-            if (free_current == block) {
-                info.is_block_occupied = false;
-                break;
-            }
-            free_current = free_current->next;
-        }
-        
-        result.push_back(info);
-        current += block->size;
-    }
-
-    if (current != pool_end) {
-        throw std::runtime_error("Pool traversal mismatch");
-    }
-    
-    return result;
+    return res;
 }
 
 allocator_sorted_list::sorted_free_iterator allocator_sorted_list::free_begin() const noexcept
@@ -621,7 +517,7 @@ allocator_sorted_list::sorted_free_iterator &allocator_sorted_list::sorted_free_
     return *this;
 }
 
-// it++ постфиксный
+// it++ постфиксный Возвращаем СТАРУЮ копию
 allocator_sorted_list::sorted_free_iterator allocator_sorted_list::sorted_free_iterator::operator++(int n)
 {
     sorted_free_iterator temp = *this;
@@ -677,6 +573,7 @@ bool allocator_sorted_list::sorted_iterator::operator!=(const allocator_sorted_l
     return !(*this == other);
 }
 
+//  Мы прибавляем к адресу размер блока
 allocator_sorted_list::sorted_iterator &allocator_sorted_list::sorted_iterator::operator++() & noexcept
 {
     if (_current_ptr != nullptr && _trusted_memory != nullptr) {
@@ -712,7 +609,7 @@ allocator_sorted_list::sorted_iterator allocator_sorted_list::sorted_iterator::o
 size_t allocator_sorted_list::sorted_iterator::size() const noexcept
 {
     if (_current_ptr == nullptr) {
-        return 0;  // end-итератор возвращает 0
+        return 0;
     }
 
     const BlockHeader* block = reinterpret_cast<const BlockHeader*>(_current_ptr);
@@ -728,7 +625,7 @@ size_t allocator_sorted_list::sorted_iterator::size() const noexcept
 void *allocator_sorted_list::sorted_iterator::operator*() const noexcept
 {
     if (_current_ptr == nullptr) {
-        return nullptr;  // end-итератор возвращает nullptr
+        return nullptr;
     }
 
     return static_cast<char*>(_current_ptr) + sizeof(BlockHeader);
@@ -771,7 +668,7 @@ allocator_sorted_list::sorted_iterator::sorted_iterator(void *trusted)
 bool allocator_sorted_list::sorted_iterator::occupied() const noexcept
 {
     if (_current_ptr == nullptr || _trusted_memory == nullptr) {
-        return false;  // end-итератор не указывает на блок
+        return false;
     }
 
     char* meta = static_cast<char*>(_trusted_memory);
@@ -795,3 +692,8 @@ bool allocator_sorted_list::sorted_iterator::occupied() const noexcept
 
     return true;
 }
+
+
+
+
+// .\allocator\allocator_sorted_list\tests\Debug\sys_prog_allctr_allctr_srtd_lst_tests.exe

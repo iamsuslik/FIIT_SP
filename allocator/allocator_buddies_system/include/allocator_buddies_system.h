@@ -38,10 +38,21 @@ class allocator_buddies_system final:
 private:
 
 
+    struct GlobalMetadata
+    {
+        allocator_dbg_helper* dbg_helper;
+        allocator_with_fit_mode::fit_mode mode;
+        unsigned char max_k;
+        std::mutex mtx;
+        std::pmr::memory_resource *parent_allocator;
+    };
+
     struct block_metadata
     {
+        void* parent_ptr; 
         bool occupied : 1;
         unsigned char size : 7;
+        char padding[7];
     };
 
     void *_trusted_memory;
@@ -50,9 +61,13 @@ private:
      * TODO: You must improve it for alignment support
      */
 
-    static constexpr const size_t allocator_metadata_size = sizeof(allocator_dbg_helper*) + sizeof(fit_mode) + sizeof(unsigned char) + sizeof(std::mutex);
+    std::mutex& get_mutex() const;
+    GlobalMetadata* get_global_meta() const;
 
-    static constexpr const size_t occupied_block_metadata_size = sizeof(block_metadata) + sizeof(void*);
+
+    static constexpr const size_t allocator_metadata_size = sizeof(GlobalMetadata); //sizeof(allocator_dbg_helper*) + sizeof(fit_mode) + sizeof(unsigned char) + sizeof(std::mutex);
+
+    static constexpr const size_t occupied_block_metadata_size = sizeof(block_metadata);
 
     static constexpr const size_t free_block_metadata_size = sizeof(block_metadata);
 
@@ -66,10 +81,10 @@ public:
             allocator_with_fit_mode::fit_mode allocate_fit_mode = allocator_with_fit_mode::fit_mode::first_fit);
 
     allocator_buddies_system(
-        allocator_buddies_system const &other);
+        allocator_buddies_system const &other) = delete;
     
     allocator_buddies_system &operator=(
-        allocator_buddies_system const &other);
+        allocator_buddies_system const &other) = delete;
     
     allocator_buddies_system(
         allocator_buddies_system &&other) noexcept;
